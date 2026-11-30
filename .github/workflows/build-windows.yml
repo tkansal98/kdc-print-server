@@ -27,6 +27,7 @@ jobs:
       - name: Build exes
         run: |
           pyinstaller --noconfirm --onefile --windowed --name KDCPrintServer --collect-submodules pynetdicom kdc_print_server.py
+          pyinstaller --noconfirm --onefile --windowed --name KDCPrintImage --collect-submodules pynetdicom kdc_print_image.py
           pyinstaller --noconfirm --onefile --console --name TestPrint --collect-submodules pynetdicom test_send_film.py
 
       - name: Smoke test (server + test film, no printing)
@@ -41,13 +42,17 @@ jobs:
           Stop-Process -Id $p.Id -Force
           Get-Content dist\print_server.log
           if (-not (Get-ChildItem dist\prints -Recurse -Filter *.png)) { throw "No film was produced" }
+          python -c "from PIL import Image; Image.new('RGB',(1200,800),'gray').save('dist/test_image.jpg')"
+          Start-Process dist\KDCPrintImage.exe -ArgumentList '--no-print','--paper','A4','dist\test_image.jpg' -Wait
+          Get-Content dist\print_image.log
+          if (-not (Select-String -Path dist\print_image.log -Pattern 'Saved')) { throw "Image print failed" }
 
       - name: Assemble package
         shell: pwsh
         run: |
           $out = "KDC-DICOM-Print-Server"
           New-Item -ItemType Directory $out | Out-Null
-          Copy-Item dist\KDCPrintServer.exe, dist\TestPrint.exe, config.ini, README.md $out
+          Copy-Item dist\KDCPrintServer.exe, dist\KDCPrintImage.exe, dist\TestPrint.exe, config.ini, README.md $out
           Copy-Item windows\*.bat $out
           Compress-Archive -Path "$out\*" -DestinationPath "$out-windows.zip"
 

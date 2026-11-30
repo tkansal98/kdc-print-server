@@ -12,7 +12,7 @@ No Python is needed on the print PC. GitHub builds a ready-to-run `.exe`.
   **KDC-DICOM-Print-Server-windows** under *Artifacts*.
 - **Release:** every push to `main` publishes a new release. Download `KDC-DICOM-Print-Server-windows.zip` from **Releases** on the repo page.
 
-The download contains `KDCPrintServer.exe`, `TestPrint.exe`, `config.ini`,
+The download contains `KDCPrintServer.exe`, `KDCPrintImage.exe`, `TestPrint.exe`, `config.ini`,
 `install.bat`, `restart.bat`, `uninstall.bat` and this README.
 
 ## 1. Set up the print PC (one time)
@@ -99,6 +99,28 @@ Add **two** printer entries on the CT, both with the same network address and po
 Choose the printer that matches the paper loaded in the Epson. The mapping is in
 `config.ini` under `[paper_by_ae]`. If the CT sends to some other AE title, the film size
 chosen on the CT decides (`[paper_by_film_size]`), and otherwise `paper` is used.
+
+## 3. Printing ordinary images (JPG, PNG, TIFF, BMP, DICOM)
+
+Printing an image from Photos or Paint goes through the Epson's own settings, so it usually
+comes out on A4. Use these instead. They use the same printing code as the CT films, so the
+paper size is set correctly:
+
+- **Right-click** one or more images (or a folder) > **Send to** > **KDC Print 13x17** or
+  **KDC Print A4**. On Windows 11, choose *Show more options* first. install.bat creates
+  these two menu items.
+- **Drag** images onto `KDCPrintImage.exe`. They print on the default `paper` from config.ini.
+- **Hot folder:** copy images into `print_inbox\13X17\` or `print_inbox\A4\` next to the exe
+  (or into `print_inbox\` itself for the default paper). They print within a few seconds and are
+  then moved to `print_inbox\printed\`. Share `print_inbox` on the network to print from
+  other PCs too.
+
+Each image is fitted to the whole sheet. Wide images are turned to landscape. No header is
+printed unless `[image_print] header = yes`. DICOM files are windowed using their
+own window settings. Errors are logged in `print_image.log` (Send To / drag) or
+`print_server.log` (hot folder).
+
+From the command line: `KDCPrintImage.exe --paper 13X17 --copies 2 a.jpg b.png`.
 
 ## Troubleshooting
 

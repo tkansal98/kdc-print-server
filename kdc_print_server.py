@@ -39,7 +39,7 @@ from pynetdicom.sop_class import (
 )
 
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
-VERSION = "1.3"
+VERSION = "1.4"
 
 # Paper sizes in mm (portrait) and the matching Windows DMPAPER_* code.
 # None = no standard Windows code; sent to the driver as a custom (user-defined) size.
@@ -110,6 +110,13 @@ folder = prints
 save_png = yes
 save_pdf = no
 keep_days = 30
+
+[image_print]
+header = no
+
+[hotfolder]
+enabled = yes
+folder = print_inbox
 """
 
 
@@ -158,6 +165,73 @@ def dataset_to_image(item, polarity="NORMAL"):
     if str(polarity).upper() == "REVERSE":
         img = Image.eval(img, lambda v: 255 - v)
     return img
+
+
+# --------------------------------------------------------------------------
+# Ordinary image files (JPG, PNG, TIFF, BMP, DICOM ...)
+# --------------------------------------------------------------------------
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".dcm", ".dicom"}
+
+
+def _dicom_file_to_image(path):
+    import pydicom
+    ds = pydicom.dcmread(path)
+    arr = ds.pixel_array
+    if arr.ndim == 4 or (arr.ndim == 3 and int(getattr(ds, "SamplesPerPixel", 1)) == 1):
+        arr = arr[0]  # multi-frame: first frame
+    if int(getattr(ds, "SamplesPerPixel", 1)) == 3:
+        return Image.fromarray(np.ascontiguousarray(arr.astype(np.uint8)), "RGB")
+    try:
+        from pydicom.pixels import apply_modality_lut, apply_voi_lut
+    except ImportError:
+        from pydicom.pixel_data_handlers.util import apply_modality_lut, apply_voi_lut
+    a = apply_modality_lut(arr, ds).astype(np.float32)
+    if "WindowCenter" in ds or "VOILUTSequence" in ds:
+        a = apply_voi_lut(a, ds).astype(np.float32)
+    lo, hi = float(np.percentile(a, 0.5)), float(np.percentile(a, 99.5))
+    if hi <= lo:
+        lo, hi = float(a.min()), float(a.max()) + 1
+    a = np.clip((a - lo) / (hi - lo) * 255.0, 0, 255).astype(np.uint8)
+    if str(getattr(ds, "PhotometricInterpretation", "")).upper() == "MONOCHROME1":
+        a = 255 - a
+    return Image.fromarray(a, "L")
+
+
+def load_image_file(path):
+    """Open any image file as an RGB or L PIL image, upright."""
+    from PIL import ImageOps
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".dcm", ".dicom"):
+        return _dicom_file_to_image(path)
+    try:
+        img = Image.open(path)
+        img.load()
+    except Exception:
+        return _dicom_file_to_image(path)  # DICOM files often have no extension
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        bg.paste(img, mask=img.split()[-1])
+        return bg
+    if img.mode.startswith("I"):  # 16-bit greyscale PNG/TIFF
+        a = np.asarray(img, dtype=np.float32)
+        a = (a - a.min()) * (255.0 / max(1.0, float(a.max() - a.min())))
+        return Image.fromarray(a.astype(np.uint8), "L")
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    return img
+
+
+def image_film(img, paper, cfg, source="file"):
+    """Wrap one image as a 1x1 'film' so it goes through the normal print path."""
+    attrs = Dataset()
+    attrs.ImageDisplayFormat = "STANDARD\\1,1"
+    attrs.FilmOrientation = "PORTRAIT"  # orientation=auto turns wide images landscape
+    attrs.MagnificationType = "CUBIC"
+    plain = not cfg["image_print"].getboolean("header", False)
+    return {"attrs": attrs, "paper": paper, "plain": plain, "called": "FILE", "calling": source,
+            "boxes": [{"pos": 1, "image": img, "mag": None}]}
 
 
 def parse_display_format(fmt):
@@ -290,6 +364,8 @@ def render_film(film, cfg, film_no=1, page_mm=None):
 
     header = pg.get("header_text", "").strip()
     show_dt = pg.getboolean("show_datetime", True)
+    if film.get("plain"):  # an ordinary image file, not a CT film
+        header, show_dt = "", False
     hh = pg.getfloat("header_height_mm", 7) * mm if (header or show_dt) else 0
     if hh:
         font = _font(int(hh * 0.6))
@@ -600,7 +676,7 @@ class PrintWorker(threading.Thread):
                 log.exception("Failed to render/print film")
 
     def handle(self, film, copies, film_no):
-        if self.asker is not None:
+        if self.asker is not None and not film.get("no_ask"):
             paper = self.asker.ask(film, film.get("paper"), film_no)
             if paper is None:
                 log.info("Film #%d not printed (cancelled on the print PC)", film_no)
@@ -638,6 +714,81 @@ class PrintWorker(threading.Thread):
                     shutil.rmtree(os.path.join(self.out_root, d), ignore_errors=True)
             except ValueError:
                 continue
+
+
+class HotFolder(threading.Thread):
+    """Prints image files dropped into print_inbox (default paper) or into
+    print_inbox\\<PAPER>\\ (e.g. print_inbox\\A4). Printed files are moved to
+    print_inbox\\printed\\<date>, unreadable ones to print_inbox\\failed."""
+
+    def __init__(self, cfg, worker):
+        super().__init__(daemon=True)
+        self.cfg, self.worker = cfg, worker
+        root = cfg["hotfolder"].get("folder", "print_inbox")
+        self.root = root if os.path.isabs(root) else os.path.join(APP_DIR, root)
+        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A4").split(",")]
+        self.papers = [p for p in dict.fromkeys(choices + [paper_size(cfg)[0]]) if p]
+        self.seen = {}  # path -> (size, mtime)
+        self.counter = 0
+
+    def run(self):
+        for d in [self.root] + [os.path.join(self.root, p) for p in self.papers]:
+            os.makedirs(d, exist_ok=True)
+        log.info("Hot folder: drop images into %s (or its %s subfolders)",
+                 self.root, ", ".join(self.papers))
+        while True:
+            try:
+                self.scan()
+            except Exception:
+                log.exception("Hot folder scan failed")
+            time.sleep(2)
+
+    def scan(self):
+        jobs = [(self.root, paper_size(self.cfg)[0])]
+        jobs += [(os.path.join(self.root, p), p) for p in self.papers]
+        current = set()
+        for folder, paper in jobs:
+            if not os.path.isdir(folder):
+                continue
+            for name in sorted(os.listdir(folder)):
+                path = os.path.join(folder, name)
+                if not os.path.isfile(path) or name.startswith(("~", ".")):
+                    continue
+                current.add(path)
+                st = os.stat(path)
+                sig = (st.st_size, st.st_mtime)
+                if self.seen.get(path) != sig:  # still being copied; wait one more scan
+                    self.seen[path] = sig
+                    continue
+                del self.seen[path]
+                current.discard(path)
+                self.take(path, paper, folder != self.root)
+        for p in list(self.seen):
+            if p not in current:
+                del self.seen[p]
+
+    def take(self, path, paper, folder_paper=False):
+        sub = "printed"
+        try:
+            img = load_image_file(path)
+            self.counter += 1
+            log.info("Hot folder: %s -> paper %s", os.path.basename(path), paper)
+            film = image_film(img, paper, self.cfg, "hot folder")
+            film["no_ask"] = folder_paper  # a paper subfolder already says which paper
+            self.worker.submit(film, 1, self.counter)
+        except Exception as e:
+            log.warning("Hot folder: cannot print %s (%s)", os.path.basename(path), e)
+            sub = "failed"
+        dest = os.path.join(self.root, sub, dt.date.today().isoformat())
+        os.makedirs(dest, exist_ok=True)
+        target = os.path.join(dest, dt.datetime.now().strftime("%H%M%S_") + os.path.basename(path))
+        try:
+            shutil.move(path, target)
+        except OSError:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------
@@ -848,14 +999,14 @@ class PrintSCP:
                 del self.sessions[uid]
 
 
-def setup_logging():
+def setup_logging(filename="print_server.log"):
     log.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s  %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
     if sys.stdout is not None:  # no console when built as a windowed .exe
         sh = logging.StreamHandler(sys.stdout)
         sh.setFormatter(fmt)
         log.addHandler(sh)
-    fh = RotatingFileHandler(os.path.join(APP_DIR, "print_server.log"),
+    fh = RotatingFileHandler(os.path.join(APP_DIR, filename),
                              maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     log.addHandler(fh)
@@ -879,6 +1030,8 @@ def main():
     worker.cleanup_old()
     worker.start()
     scp = PrintSCP(cfg, worker)
+    if cfg["hotfolder"].getboolean("enabled", True):
+        HotFolder(cfg, worker).start()
 
     ae = AE(ae_title=ae_title)
     ae.require_called_aet = False  # checked in PrintSCP.on_requested
