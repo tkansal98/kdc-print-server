@@ -100,7 +100,7 @@ Choose the printer that matches the paper loaded in the Epson. The mapping is in
 `config.ini` under `[paper_by_ae]`. If the CT sends to some other AE title, the film size
 chosen on the CT decides (`[paper_by_film_size]`), and otherwise `paper` is used.
 
-## 3. Printing ordinary images (JPG, PNG, TIFF, BMP, DICOM)
+## 3. Printing ordinary images and PDFs (JPG, PNG, TIFF, BMP, PDF, DICOM)
 
 Printing an image from Photos or Paint goes through the Epson's own settings, so it usually
 comes out on A4. Use these instead. They use the same printing code as the CT films, so the
@@ -115,7 +115,7 @@ paper size is set correctly:
   then moved to `print_inbox\printed\`. Share `print_inbox` on the network to print from
   other PCs too.
 
-Each image is fitted to the whole sheet. Wide images are turned to landscape. No header is
+Each image, and each page of a PDF, is fitted to the whole sheet. For A4 reports, use KDC Print A4. Wide images are turned to landscape. No header is
 printed unless `[image_print] header = yes`. DICOM files are windowed using their
 own window settings. Errors are logged in `print_image.log` (Send To / drag) or
 `print_server.log` (hot folder).

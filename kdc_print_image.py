@@ -1,7 +1,7 @@
 """
 KDC Print Image
 ===============
-Prints ordinary image files (JPG, PNG, TIFF, BMP, DICOM ...) through the same
+Prints ordinary files (JPG, PNG, TIFF, BMP, PDF, DICOM ...) through the same
 printing code as the DICOM print server, so they come out on the right paper
 (13x17 or A4) instead of whatever the Epson driver defaults to.
 
@@ -60,11 +60,15 @@ def main():
     copies = max(1, min(args.copies, cfg["printer"].getint("max_copies", 5)))
     worker = kps.PrintWorker(cfg, do_print=not args.no_print)
     failed = []
-    for n, path in enumerate(files, 1):
+    n = 0
+    for path in files:
         try:
-            img = kps.load_image_file(path)
-            kps.log.info("Printing %s on %s (%d copies)", path, paper, copies)
-            worker.handle(kps.image_film(img, paper, cfg, "print image"), copies, n)
+            pages = kps.load_pages(path)
+            kps.log.info("Printing %s (%d page%s) on %s, %d copies", path, len(pages),
+                         "s" if len(pages) != 1 else "", paper, copies)
+            for img in pages:
+                n += 1
+                worker.handle(kps.image_film(img, paper, cfg, "print image"), copies, n)
         except Exception as e:
             kps.log.exception("Could not print %s", path)
             failed.append(f"{os.path.basename(path)}: {e}")

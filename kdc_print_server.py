@@ -170,7 +170,8 @@ def dataset_to_image(item, polarity="NORMAL"):
 # --------------------------------------------------------------------------
 # Ordinary image files (JPG, PNG, TIFF, BMP, DICOM ...)
 # --------------------------------------------------------------------------
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".dcm", ".dicom"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".dcm", ".dicom", ".pdf"}
+PDF_DPI = 400  # resolution PDF pages are rendered at before fitting to the sheet
 
 
 def _dicom_file_to_image(path):
@@ -207,7 +208,9 @@ def load_image_file(path):
         img = Image.open(path)
         img.load()
     except Exception:
-        return _dicom_file_to_image(path)  # DICOM files often have no extension
+        if _is_dicom(path):  # DICOM files often have no extension
+            return _dicom_file_to_image(path)
+        raise ValueError("not a supported file type (use JPG, PNG, TIFF, BMP, PDF or DICOM)")
     img = ImageOps.exif_transpose(img)
     if img.mode in ("RGBA", "LA", "P"):
         img = img.convert("RGBA")
@@ -221,6 +224,35 @@ def load_image_file(path):
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     return img
+
+
+def _is_dicom(path):
+    with open(path, "rb") as f:
+        head = f.read(132)
+    return head[128:132] == b"DICM"
+
+
+def _pdf_pages(path):
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument(path)
+    try:
+        for i in range(len(pdf)):
+            page = pdf[i]
+            bmp = page.render(scale=PDF_DPI / 72, fill_color=(255, 255, 255, 255))
+            yield bmp.to_pil().convert("RGB")
+            page.close()
+    finally:
+        pdf.close()
+
+
+def load_pages(path):
+    """All printable pages of a file: one for an image, one per page for a PDF."""
+    if os.path.splitext(path)[1].lower() == ".pdf":
+        return list(_pdf_pages(path))
+    with open(path, "rb") as f:
+        if f.read(5) == b"%PDF-":
+            return list(_pdf_pages(path))
+    return [load_image_file(path)]
 
 
 def image_film(img, paper, cfg, source="file"):
@@ -770,12 +802,14 @@ class HotFolder(threading.Thread):
     def take(self, path, paper, folder_paper=False):
         sub = "printed"
         try:
-            img = load_image_file(path)
-            self.counter += 1
-            log.info("Hot folder: %s -> paper %s", os.path.basename(path), paper)
-            film = image_film(img, paper, self.cfg, "hot folder")
-            film["no_ask"] = folder_paper  # a paper subfolder already says which paper
-            self.worker.submit(film, 1, self.counter)
+            pages = load_pages(path)
+            log.info("Hot folder: %s (%d page%s) -> paper %s", os.path.basename(path),
+                     len(pages), "s" if len(pages) != 1 else "", paper)
+            for img in pages:
+                self.counter += 1
+                film = image_film(img, paper, self.cfg, "hot folder")
+                film["no_ask"] = folder_paper  # a paper subfolder already says which paper
+                self.worker.submit(film, 1, self.counter)
         except Exception as e:
             log.warning("Hot folder: cannot print %s (%s)", os.path.basename(path), e)
             sub = "failed"
