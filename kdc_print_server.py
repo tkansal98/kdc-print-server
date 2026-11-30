@@ -936,8 +936,16 @@ class WebPrint(threading.Thread):
                          name, self.client_address[0], len(pages), paper, copies)
                 self._send(200, {"ok": True, "pages": len(pages), "paper": paper, "copies": copies})
 
+        class Server(ThreadingHTTPServer):
+            # On Windows SO_REUSEADDR would let us share a port already in use
+            allow_reuse_address = sys.platform != "win32"
+            daemon_threads = True
+
+        if self.port == self.cfg["dicom"].getint("port", 104):
+            log.error("Web print: [http] port must differ from the DICOM port %d", self.port)
+            return
         try:
-            srv = ThreadingHTTPServer(("0.0.0.0", self.port), H)
+            srv = Server(("0.0.0.0", self.port), H)
         except OSError as e:
             log.error("Web print: cannot open port %d: %s", self.port, e)
             return

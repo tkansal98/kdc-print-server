@@ -34,12 +34,10 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item config.ini dist\
-          (Get-Content dist\config.ini) -replace '^port = .*', 'port = 11112' -replace '^ask_paper = .*', 'ask_paper = no' | Set-Content dist\config.ini
+          (Get-Content dist\config.ini) -replace '^port = 104', 'port = 11112' -replace '^ask_paper = .*', 'ask_paper = no' | Set-Content dist\config.ini
           $p = Start-Process dist\KDCPrintServer.exe -ArgumentList '--no-print' -PassThru
           Start-Sleep -Seconds 8
           python test_send_film.py 127.0.0.1 11112 EPSON_A3
-          Start-Sleep -Seconds 2
-          Get-Content dist\print_server.log
           $st = Invoke-RestMethod http://127.0.0.1:8765/status
           if (-not $st.ok) { throw "Web print status failed" }
           python -c "from PIL import Image; Image.new('RGB',(1000,1300),'white').save('web_page.jpg')"
