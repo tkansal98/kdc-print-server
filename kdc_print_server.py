@@ -117,6 +117,11 @@ header = no
 [hotfolder]
 enabled = yes
 folder = print_inbox
+
+[http]
+enabled = yes
+port = 8765
+token =
 """
 
 
@@ -825,6 +830,121 @@ class HotFolder(threading.Thread):
                 pass
 
 
+class WebPrint(threading.Thread):
+    """Small HTTP endpoint so other programs on the network (e.g. the RR Spine
+    Labeller filmer in a browser) can print pages on the right paper.
+
+      GET  /status                      -> {"ok": true, "papers": [...], ...}
+      POST /print?paper=13X17&copies=1  body = one PNG/JPEG image or a PDF
+    """
+
+    def __init__(self, cfg, worker):
+        super().__init__(daemon=True)
+        self.cfg, self.worker = cfg, worker
+        self.port = cfg["http"].getint("port", 8765)
+        self.token = cfg["http"].get("token", "").strip()
+        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A4").split(",")]
+        self.papers = [p for p in dict.fromkeys(choices + [paper_size(cfg)[0]]) if p]
+        self.counter = 0
+        self.lock = threading.Lock()
+
+    def run(self):
+        import json
+        import tempfile
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.parse import parse_qs, urlparse
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send(self, code, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _cors(self):
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+
+            def _authorised(self, q):
+                tok = self.headers.get("X-Token") or (q.get("token") or [""])[0]
+                return not outer.token or tok == outer.token
+
+            def do_OPTIONS(self):
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+
+            def do_GET(self):
+                u = urlparse(self.path)
+                if u.path.rstrip("/") in ("", "/status"):
+                    self._send(200, {"ok": True, "name": "KDC Print Server", "version": VERSION,
+                                     "papers": outer.papers, "default": paper_size(outer.cfg)[0],
+                                     "token": bool(outer.token)})
+                else:
+                    self._send(404, {"ok": False, "error": "not found"})
+
+            def do_POST(self):
+                u = urlparse(self.path)
+                q = parse_qs(u.query)
+                if u.path.rstrip("/") != "/print":
+                    return self._send(404, {"ok": False, "error": "not found"})
+                if not self._authorised(q):
+                    return self._send(403, {"ok": False, "error": "wrong token"})
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0 or n > 200_000_000:
+                    return self._send(400, {"ok": False, "error": "empty or too large"})
+                data = self.rfile.read(n)
+                paper = (q.get("paper") or [""])[0].strip().upper() or paper_size(outer.cfg)[0]
+                if paper not in PAPERS and paper != "CUSTOM":
+                    return self._send(400, {"ok": False, "error": f"unknown paper {paper}"})
+                try:
+                    copies = int((q.get("copies") or ["1"])[0])
+                except ValueError:
+                    copies = 1
+                copies = max(1, min(copies, outer.cfg["printer"].getint("max_copies", 5)))
+                name = (q.get("name") or ["page"])[0][:80]
+                fd, tmp = tempfile.mkstemp(suffix=".pdf" if data[:5] == b"%PDF-" else ".img")
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(data)
+                    pages = load_pages(tmp)
+                except Exception as e:
+                    log.warning("Web print: cannot read %s from %s (%s)", name, self.client_address[0], e)
+                    return self._send(400, {"ok": False, "error": str(e)})
+                finally:
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                for img in pages:
+                    with outer.lock:
+                        outer.counter += 1
+                        no = outer.counter
+                    film = image_film(img, paper, outer.cfg, "web " + self.client_address[0])
+                    film["no_ask"] = True
+                    outer.worker.submit(film, copies, no)
+                log.info("Web print: %s from %s -> %d page(s) on %s, %d copies",
+                         name, self.client_address[0], len(pages), paper, copies)
+                self._send(200, {"ok": True, "pages": len(pages), "paper": paper, "copies": copies})
+
+        try:
+            srv = ThreadingHTTPServer(("0.0.0.0", self.port), H)
+        except OSError as e:
+            log.error("Web print: cannot open port %d: %s", self.port, e)
+            return
+        log.info("Web print listening on port %d (papers %s)", self.port, ", ".join(self.papers))
+        srv.serve_forever()
+
+
 # --------------------------------------------------------------------------
 # DICOM Print SCP
 # --------------------------------------------------------------------------
@@ -1066,6 +1186,8 @@ def main():
     scp = PrintSCP(cfg, worker)
     if cfg["hotfolder"].getboolean("enabled", True):
         HotFolder(cfg, worker).start()
+    if cfg["http"].getboolean("enabled", True):
+        WebPrint(cfg, worker).start()
 
     ae = AE(ae_title=ae_title)
     ae.require_called_aet = False  # checked in PrintSCP.on_requested

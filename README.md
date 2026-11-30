@@ -122,6 +122,23 @@ own window settings. Errors are logged in `print_image.log` (Send To / drag) or
 
 From the command line: `KDCPrintImage.exe --paper 13X17 --copies 2 a.jpg b.png`.
 
+## 4. Printing from the RR Spine Labeller filmer
+
+The server also listens on port **8765** for pages sent over the network (`[http]` in
+config.ini). In the filmer, the **KDC Print** button sends each film page here, and it prints on
+13x17 or A4 with the paper size set correctly. The browser's Print dialog doesn't do this.
+
+1. Run `install.bat` as administrator again. It opens port 8765 in the firewall.
+2. In the filmer: **Settings > KDC print server** = `http://<print PC IP>:8765`,
+   e.g. `http://192.168.1.50:8765`. You can also set it for every workstation in the filmer's
+   `html/config.json` (`"printServer"`).
+3. Choose **13×17 in (Epson)** or **A4** as the filmer's paper for an exact fit, then click
+   **KDC Print**, pick the paper and copies, and click **Print**.
+
+Optional: set `token = something` under `[http]` and the same token in the filmer's Settings, so
+only the filmer can print. Other programs can print too:
+`curl --data-binary @page.jpg "http://<print PC>:8765/print?paper=A4&copies=1"`.
+
 ## Troubleshooting
 
 Everything is logged in `print_server.log` next to the exe.
@@ -139,6 +156,9 @@ Everything is logged in `print_server.log` next to the exe.
   If the Epson ignores the 13x17 size, set `set_paper_size = no` so it uses the default
   size from the Epson printer preferences (set that to your 13x17 user-defined size).
 - **To save ink,** set `background = white`. This only changes margins and gaps.
+- **Filmer says "Cannot reach the print server".** Check that the address and IP are right and that
+  KDCPrintServer is running. Open `http://<print PC IP>:8765/status` in the browser: it should show `"ok": true`.
+  If it doesn't, run install.bat as administrator again so port 8765 is opened.
 - **Port 104 is already in use** (e.g. by a PACS): set `port = 11112` in config.ini and on the
   CT, then run install.bat again.
 

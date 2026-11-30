@@ -16,13 +16,16 @@ if not exist "%~dp0KDCPrintServer.exe" (
   exit /b 1
 )
 
-set PORT=104
-for /f "tokens=2 delims==" %%p in ('findstr /b /c:"port" config.ini') do set PORT=%%p
+set PORT=
+REM the first "port =" line is the DICOM port ([dicom] comes first)
+for /f "tokens=2 delims==" %%p in ('findstr /b /c:"port" config.ini') do if not defined PORT set PORT=%%p
+if not defined PORT set PORT=104
 set PORT=%PORT: =%
 
 echo Opening Windows Firewall for TCP port %PORT%...
 netsh advfirewall firewall delete rule name="KDC DICOM Print Server" >nul 2>&1
 netsh advfirewall firewall add rule name="KDC DICOM Print Server" dir=in action=allow protocol=TCP localport=%PORT%
+netsh advfirewall firewall add rule name="KDC DICOM Print Server" dir=in action=allow protocol=TCP localport=8765 >nul 2>&1
 netsh advfirewall firewall add rule name="KDC DICOM Print Server" dir=in action=allow program="%~dp0KDCPrintServer.exe" >nul 2>&1
 
 echo Setting the server to start automatically when %USERNAME% logs in...

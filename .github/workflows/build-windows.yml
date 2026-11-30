@@ -38,6 +38,11 @@ jobs:
           $p = Start-Process dist\KDCPrintServer.exe -ArgumentList '--no-print' -PassThru
           Start-Sleep -Seconds 8
           python test_send_film.py 127.0.0.1 11112 EPSON_A3
+          $st = Invoke-RestMethod http://127.0.0.1:8765/status
+          if (-not $st.ok) { throw "Web print status failed" }
+          python -c "from PIL import Image; Image.new('RGB',(1000,1300),'white').save('web_page.jpg')"
+          $r = Invoke-RestMethod -Method Post -InFile web_page.jpg -ContentType image/jpeg "http://127.0.0.1:8765/print?paper=A4&name=ci"
+          if (-not $r.ok) { throw "Web print failed" }
           Start-Sleep -Seconds 5
           Stop-Process -Id $p.Id -Force
           Get-Content dist\print_server.log
