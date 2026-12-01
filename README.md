@@ -31,7 +31,7 @@ The download contains `KDCPrintServer.exe`, `KDCPrintImage.exe`, `TestPrint.exe`
    firewall, starts the server in the background, and makes it start at every login.
 6. Run `TestPrint.exe`. A 13x17 sheet with 12 test circles should print.
 
-After changing `config.ini`, run `restart.bat`.
+After changing `config.ini`, run `restart.bat` (it asks for administrator rights).
 To remove the server, run `uninstall.bat` as administrator.
 
 The server starts when Windows logs in. Set the PC to log in automatically, or
