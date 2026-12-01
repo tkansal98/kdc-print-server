@@ -106,11 +106,11 @@ Printing an image from Photos or Paint goes through the Epson's own settings, so
 comes out on A4. Use these instead. They use the same printing code as the CT films, so the
 paper size is set correctly:
 
-- **Right-click** one or more images (or a folder) > **Send to** > **KDC Print 13x17** or
+- **Right-click** one or more images (or a folder) > **Send to** > **KDC Print 13x17**, **KDC Print A3** or
   **KDC Print A4**. On Windows 11, choose *Show more options* first. install.bat creates
   these two menu items.
 - **Drag** images onto `KDCPrintImage.exe`. They print on the default `paper` from config.ini.
-- **Hot folder:** copy images into `print_inbox\13X17\` or `print_inbox\A4\` next to the exe
+- **Hot folder:** copy images into `print_inbox\13X17\`, `print_inbox\A3\` or `print_inbox\A4\` next to the exe
   (or into `print_inbox\` itself for the default paper). They print within a few seconds and are
   then moved to `print_inbox\printed\`. Share `print_inbox` on the network to print from
   other PCs too.
@@ -126,13 +126,13 @@ From the command line: `KDCPrintImage.exe --paper 13X17 --copies 2 a.jpg b.png`.
 
 The server also listens on port **8765** for pages sent over the network (`[http]` in
 config.ini). In the filmer, the **KDC Print** button sends each film page here, and it prints on
-13x17 or A4 with the paper size set correctly. The browser's Print dialog doesn't do this.
+13x17, A3 or A4 with the paper size set correctly. The browser's Print dialog doesn't do this.
 
 1. Run `install.bat` as administrator again. It opens port 8765 in the firewall.
 2. In the filmer: **Settings > KDC print server** = `http://<print PC IP>:8765`,
    e.g. `http://192.168.1.50:8765`. You can also set it for every workstation in the filmer's
    `html/config.json` (`"printServer"`).
-3. Choose **13×17 in (Epson)** or **A4** as the filmer's paper for an exact fit, then click
+3. Choose **13×17 in (Epson)**, **A3** or **A4** as the filmer's paper for an exact fit, then click
    **KDC Print**, pick the paper and copies, and click **Print**.
 
 Optional: set `token = something` under `[http]` and the same token in the filmer's Settings, so

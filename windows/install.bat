@@ -33,9 +33,9 @@ schtasks /delete /tn "KDC DICOM Print Server" /f >nul 2>&1
 schtasks /create /tn "KDC DICOM Print Server" /tr "\"%~dp0KDCPrintServer.exe\"" /sc onlogon /rl highest /f
 if errorlevel 1 ( echo Could not create the startup task. & pause & exit /b 1 )
 
-echo Adding "KDC Print 13x17" and "KDC Print A4" to the right-click Send To menu...
+echo Adding "KDC Print 13x17", "KDC Print A3" and "KDC Print A4" to the right-click Send To menu...
 if exist "%~dp0KDCPrintImage.exe" (
-  powershell -NoProfile -Command "$s=New-Object -ComObject WScript.Shell; $t=[Environment]::GetFolderPath('SendTo'); foreach($p in @('13x17','A4')){ $l=$s.CreateShortcut(\"$t\KDC Print $p.lnk\"); $l.TargetPath='%~dp0KDCPrintImage.exe'; $l.Arguments=\"--paper $p\"; $l.WorkingDirectory='%~dp0'; $l.Save() }"
+  powershell -NoProfile -Command "$s=New-Object -ComObject WScript.Shell; $t=[Environment]::GetFolderPath('SendTo'); foreach($p in @('13x17','A3','A4')){ $l=$s.CreateShortcut(\"$t\KDC Print $p.lnk\"); $l.TargetPath='%~dp0KDCPrintImage.exe'; $l.Arguments=\"--paper $p\"; $l.WorkingDirectory='%~dp0'; $l.Save() }"
 )
 
 echo Starting the server now...
@@ -46,5 +46,5 @@ echo.
 echo Installed. The server runs in the background (no window).
 echo Activity is logged in print_server.log in this folder.
 echo Run TestPrint.exe to print a test film.
-echo To print any image: right-click it ^> Send to ^> KDC Print 13x17 (or A4).
+echo To print any image: right-click it ^> Send to ^> KDC Print 13x17 (or A3 / A4).
 pause

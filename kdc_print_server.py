@@ -39,7 +39,7 @@ from pynetdicom.sop_class import (
 )
 
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
-VERSION = "1.4"
+VERSION = "1.5"
 
 # Paper sizes in mm (portrait) and the matching Windows DMPAPER_* code.
 # None = no standard Windows code; sent to the driver as a custom (user-defined) size.
@@ -75,7 +75,7 @@ paper_height_mm =
 set_paper_size = yes
 orientation = auto
 ask_paper = no
-paper_choices = 13X17, A4
+paper_choices = 13X17, A3, A4
 ask_timeout = 20
 ask_remember_seconds = 60
 auto_print = yes
@@ -566,7 +566,7 @@ class PaperAsker:
         pr = cfg["printer"]
         self.timeout = max(3, pr.getint("ask_timeout", 20))
         self.remember = pr.getint("ask_remember_seconds", 60)
-        self.choices = [c.strip().upper() for c in pr.get("paper_choices", "13X17, A4").split(",")
+        self.choices = [c.strip().upper() for c in pr.get("paper_choices", "13X17, A3, A4").split(",")
                         if c.strip()]
         self.q = queue.Queue()
         self.root = None
@@ -763,7 +763,7 @@ class HotFolder(threading.Thread):
         self.cfg, self.worker = cfg, worker
         root = cfg["hotfolder"].get("folder", "print_inbox")
         self.root = root if os.path.isabs(root) else os.path.join(APP_DIR, root)
-        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A4").split(",")]
+        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A3, A4").split(",")]
         self.papers = [p for p in dict.fromkeys(choices + [paper_size(cfg)[0]]) if p]
         self.seen = {}  # path -> (size, mtime)
         self.counter = 0
@@ -843,7 +843,7 @@ class WebPrint(threading.Thread):
         self.cfg, self.worker = cfg, worker
         self.port = cfg["http"].getint("port", 8765)
         self.token = cfg["http"].get("token", "").strip()
-        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A4").split(",")]
+        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A3, A4").split(",")]
         self.papers = [p for p in dict.fromkeys(choices + [paper_size(cfg)[0]]) if p]
         self.counter = 0
         self.lock = threading.Lock()
