@@ -26,28 +26,38 @@ jobs:
 
       - name: Build exes
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name KDCPrintServer --collect-submodules pynetdicom kdc_print_server.py
+          pyinstaller --noconfirm --onefile --windowed --name KDCPrintServer --collect-submodules pynetdicom --collect-all pypdfium2 --collect-all pypdfium2_raw kdc_print_server.py
+          pyinstaller --noconfirm --onefile --windowed --name KDCPrintImage --collect-submodules pynetdicom --collect-all pypdfium2 --collect-all pypdfium2_raw kdc_print_image.py
           pyinstaller --noconfirm --onefile --console --name TestPrint --collect-submodules pynetdicom test_send_film.py
 
       - name: Smoke test (server + test film, no printing)
         shell: pwsh
         run: |
           Copy-Item config.ini dist\
-          (Get-Content dist\config.ini) -replace '^port = .*', 'port = 11112' -replace '^ask_paper = .*', 'ask_paper = no' | Set-Content dist\config.ini
+          (Get-Content dist\config.ini) -replace '^port = 104', 'port = 11112' -replace '^ask_paper = .*', 'ask_paper = no' | Set-Content dist\config.ini
           $p = Start-Process dist\KDCPrintServer.exe -ArgumentList '--no-print' -PassThru
           Start-Sleep -Seconds 8
           python test_send_film.py 127.0.0.1 11112 EPSON_A3
+          $st = Invoke-RestMethod http://127.0.0.1:8765/status
+          if (-not $st.ok) { throw "Web print status failed" }
+          python -c "from PIL import Image; Image.new('RGB',(1000,1300),'white').save('web_page.jpg')"
+          $r = Invoke-RestMethod -Method Post -InFile web_page.jpg -ContentType image/jpeg "http://127.0.0.1:8765/print?paper=A4&name=ci"
+          if (-not $r.ok) { throw "Web print failed" }
           Start-Sleep -Seconds 5
           Stop-Process -Id $p.Id -Force
           Get-Content dist\print_server.log
           if (-not (Get-ChildItem dist\prints -Recurse -Filter *.png)) { throw "No film was produced" }
+          python -c "from PIL import Image; Image.new('RGB',(1200,800),'gray').save('dist/test_image.jpg'); Image.new('RGB',(1240,1754),'white').save('dist/test_doc.pdf', save_all=True, append_images=[Image.new('RGB',(1240,1754),'gray')])"
+          Start-Process dist\KDCPrintImage.exe -ArgumentList '--no-print','--paper','A4','dist\test_image.jpg','dist\test_doc.pdf' -Wait
+          Get-Content dist\print_image.log
+          if ((Select-String -Path dist\print_image.log -Pattern 'Saved').Count -lt 3) { throw "Image/PDF print failed" }
 
       - name: Assemble package
         shell: pwsh
         run: |
           $out = "KDC-DICOM-Print-Server"
           New-Item -ItemType Directory $out | Out-Null
-          Copy-Item dist\KDCPrintServer.exe, dist\TestPrint.exe, config.ini, README.md $out
+          Copy-Item dist\KDCPrintServer.exe, dist\KDCPrintImage.exe, dist\TestPrint.exe, config.ini, README.md $out
           Copy-Item windows\*.bat $out
           Compress-Archive -Path "$out\*" -DestinationPath "$out-windows.zip"
 

@@ -39,7 +39,7 @@ from pynetdicom.sop_class import (
 )
 
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
-VERSION = "1.3"
+VERSION = "1.5"
 
 # Paper sizes in mm (portrait) and the matching Windows DMPAPER_* code.
 # None = no standard Windows code; sent to the driver as a custom (user-defined) size.
@@ -75,7 +75,7 @@ paper_height_mm =
 set_paper_size = yes
 orientation = auto
 ask_paper = no
-paper_choices = 13X17, A4
+paper_choices = 13X17, A3, A4
 ask_timeout = 20
 ask_remember_seconds = 60
 auto_print = yes
@@ -110,6 +110,18 @@ folder = prints
 save_png = yes
 save_pdf = no
 keep_days = 30
+
+[image_print]
+header = no
+
+[hotfolder]
+enabled = yes
+folder = print_inbox
+
+[http]
+enabled = yes
+port = 8765
+token =
 """
 
 
@@ -158,6 +170,105 @@ def dataset_to_image(item, polarity="NORMAL"):
     if str(polarity).upper() == "REVERSE":
         img = Image.eval(img, lambda v: 255 - v)
     return img
+
+
+# --------------------------------------------------------------------------
+# Ordinary image files (JPG, PNG, TIFF, BMP, DICOM ...)
+# --------------------------------------------------------------------------
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".dcm", ".dicom", ".pdf"}
+PDF_DPI = 400  # resolution PDF pages are rendered at before fitting to the sheet
+
+
+def _dicom_file_to_image(path):
+    import pydicom
+    ds = pydicom.dcmread(path)
+    arr = ds.pixel_array
+    if arr.ndim == 4 or (arr.ndim == 3 and int(getattr(ds, "SamplesPerPixel", 1)) == 1):
+        arr = arr[0]  # multi-frame: first frame
+    if int(getattr(ds, "SamplesPerPixel", 1)) == 3:
+        return Image.fromarray(np.ascontiguousarray(arr.astype(np.uint8)), "RGB")
+    try:
+        from pydicom.pixels import apply_modality_lut, apply_voi_lut
+    except ImportError:
+        from pydicom.pixel_data_handlers.util import apply_modality_lut, apply_voi_lut
+    a = apply_modality_lut(arr, ds).astype(np.float32)
+    if "WindowCenter" in ds or "VOILUTSequence" in ds:
+        a = apply_voi_lut(a, ds).astype(np.float32)
+    lo, hi = float(np.percentile(a, 0.5)), float(np.percentile(a, 99.5))
+    if hi <= lo:
+        lo, hi = float(a.min()), float(a.max()) + 1
+    a = np.clip((a - lo) / (hi - lo) * 255.0, 0, 255).astype(np.uint8)
+    if str(getattr(ds, "PhotometricInterpretation", "")).upper() == "MONOCHROME1":
+        a = 255 - a
+    return Image.fromarray(a, "L")
+
+
+def load_image_file(path):
+    """Open any image file as an RGB or L PIL image, upright."""
+    from PIL import ImageOps
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".dcm", ".dicom"):
+        return _dicom_file_to_image(path)
+    try:
+        img = Image.open(path)
+        img.load()
+    except Exception:
+        if _is_dicom(path):  # DICOM files often have no extension
+            return _dicom_file_to_image(path)
+        raise ValueError("not a supported file type (use JPG, PNG, TIFF, BMP, PDF or DICOM)")
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        bg.paste(img, mask=img.split()[-1])
+        return bg
+    if img.mode.startswith("I"):  # 16-bit greyscale PNG/TIFF
+        a = np.asarray(img, dtype=np.float32)
+        a = (a - a.min()) * (255.0 / max(1.0, float(a.max() - a.min())))
+        return Image.fromarray(a.astype(np.uint8), "L")
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    return img
+
+
+def _is_dicom(path):
+    with open(path, "rb") as f:
+        head = f.read(132)
+    return head[128:132] == b"DICM"
+
+
+def _pdf_pages(path):
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument(path)
+    try:
+        for i in range(len(pdf)):
+            page = pdf[i]
+            bmp = page.render(scale=PDF_DPI / 72, fill_color=(255, 255, 255, 255))
+            yield bmp.to_pil().convert("RGB")
+            page.close()
+    finally:
+        pdf.close()
+
+
+def load_pages(path):
+    """All printable pages of a file: one for an image, one per page for a PDF."""
+    if os.path.splitext(path)[1].lower() == ".pdf":
+        return list(_pdf_pages(path))
+    with open(path, "rb") as f:
+        if f.read(5) == b"%PDF-":
+            return list(_pdf_pages(path))
+    return [load_image_file(path)]
+
+
+def image_film(img, paper, cfg, source="file"):
+    """Wrap one image as a 1x1 'film' so it goes through the normal print path."""
+    attrs = Dataset()
+    attrs.ImageDisplayFormat = "STANDARD\\1,1"
+    attrs.FilmOrientation = "PORTRAIT"  # orientation=auto turns wide images landscape
+    attrs.MagnificationType = "CUBIC"
+    plain = not cfg["image_print"].getboolean("header", False)
+    return {"attrs": attrs, "paper": paper, "plain": plain, "called": "FILE", "calling": source,
+            "boxes": [{"pos": 1, "image": img, "mag": None}]}
 
 
 def parse_display_format(fmt):
@@ -290,6 +401,8 @@ def render_film(film, cfg, film_no=1, page_mm=None):
 
     header = pg.get("header_text", "").strip()
     show_dt = pg.getboolean("show_datetime", True)
+    if film.get("plain"):  # an ordinary image file, not a CT film
+        header, show_dt = "", False
     hh = pg.getfloat("header_height_mm", 7) * mm if (header or show_dt) else 0
     if hh:
         font = _font(int(hh * 0.6))
@@ -453,7 +566,7 @@ class PaperAsker:
         pr = cfg["printer"]
         self.timeout = max(3, pr.getint("ask_timeout", 20))
         self.remember = pr.getint("ask_remember_seconds", 60)
-        self.choices = [c.strip().upper() for c in pr.get("paper_choices", "13X17, A4").split(",")
+        self.choices = [c.strip().upper() for c in pr.get("paper_choices", "13X17, A3, A4").split(",")
                         if c.strip()]
         self.q = queue.Queue()
         self.root = None
@@ -600,7 +713,7 @@ class PrintWorker(threading.Thread):
                 log.exception("Failed to render/print film")
 
     def handle(self, film, copies, film_no):
-        if self.asker is not None:
+        if self.asker is not None and not film.get("no_ask"):
             paper = self.asker.ask(film, film.get("paper"), film_no)
             if paper is None:
                 log.info("Film #%d not printed (cancelled on the print PC)", film_no)
@@ -638,6 +751,206 @@ class PrintWorker(threading.Thread):
                     shutil.rmtree(os.path.join(self.out_root, d), ignore_errors=True)
             except ValueError:
                 continue
+
+
+class HotFolder(threading.Thread):
+    """Prints image files dropped into print_inbox (default paper) or into
+    print_inbox\\<PAPER>\\ (e.g. print_inbox\\A4). Printed files are moved to
+    print_inbox\\printed\\<date>, unreadable ones to print_inbox\\failed."""
+
+    def __init__(self, cfg, worker):
+        super().__init__(daemon=True)
+        self.cfg, self.worker = cfg, worker
+        root = cfg["hotfolder"].get("folder", "print_inbox")
+        self.root = root if os.path.isabs(root) else os.path.join(APP_DIR, root)
+        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A3, A4").split(",")]
+        self.papers = [p for p in dict.fromkeys(choices + [paper_size(cfg)[0]]) if p]
+        self.seen = {}  # path -> (size, mtime)
+        self.counter = 0
+
+    def run(self):
+        for d in [self.root] + [os.path.join(self.root, p) for p in self.papers]:
+            os.makedirs(d, exist_ok=True)
+        log.info("Hot folder: drop images into %s (or its %s subfolders)",
+                 self.root, ", ".join(self.papers))
+        while True:
+            try:
+                self.scan()
+            except Exception:
+                log.exception("Hot folder scan failed")
+            time.sleep(2)
+
+    def scan(self):
+        jobs = [(self.root, paper_size(self.cfg)[0])]
+        jobs += [(os.path.join(self.root, p), p) for p in self.papers]
+        current = set()
+        for folder, paper in jobs:
+            if not os.path.isdir(folder):
+                continue
+            for name in sorted(os.listdir(folder)):
+                path = os.path.join(folder, name)
+                if not os.path.isfile(path) or name.startswith(("~", ".")):
+                    continue
+                current.add(path)
+                st = os.stat(path)
+                sig = (st.st_size, st.st_mtime)
+                if self.seen.get(path) != sig:  # still being copied; wait one more scan
+                    self.seen[path] = sig
+                    continue
+                del self.seen[path]
+                current.discard(path)
+                self.take(path, paper, folder != self.root)
+        for p in list(self.seen):
+            if p not in current:
+                del self.seen[p]
+
+    def take(self, path, paper, folder_paper=False):
+        sub = "printed"
+        try:
+            pages = load_pages(path)
+            log.info("Hot folder: %s (%d page%s) -> paper %s", os.path.basename(path),
+                     len(pages), "s" if len(pages) != 1 else "", paper)
+            for img in pages:
+                self.counter += 1
+                film = image_film(img, paper, self.cfg, "hot folder")
+                film["no_ask"] = folder_paper  # a paper subfolder already says which paper
+                self.worker.submit(film, 1, self.counter)
+        except Exception as e:
+            log.warning("Hot folder: cannot print %s (%s)", os.path.basename(path), e)
+            sub = "failed"
+        dest = os.path.join(self.root, sub, dt.date.today().isoformat())
+        os.makedirs(dest, exist_ok=True)
+        target = os.path.join(dest, dt.datetime.now().strftime("%H%M%S_") + os.path.basename(path))
+        try:
+            shutil.move(path, target)
+        except OSError:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+class WebPrint(threading.Thread):
+    """Small HTTP endpoint so other programs on the network (e.g. the RR Spine
+    Labeller filmer in a browser) can print pages on the right paper.
+
+      GET  /status                      -> {"ok": true, "papers": [...], ...}
+      POST /print?paper=13X17&copies=1  body = one PNG/JPEG image or a PDF
+    """
+
+    def __init__(self, cfg, worker):
+        super().__init__(daemon=True)
+        self.cfg, self.worker = cfg, worker
+        self.port = cfg["http"].getint("port", 8765)
+        self.token = cfg["http"].get("token", "").strip()
+        choices = [c.strip().upper() for c in cfg["printer"].get("paper_choices", "13X17, A3, A4").split(",")]
+        self.papers = [p for p in dict.fromkeys(choices + [paper_size(cfg)[0]]) if p]
+        self.counter = 0
+        self.lock = threading.Lock()
+
+    def run(self):
+        import json
+        import tempfile
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.parse import parse_qs, urlparse
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _send(self, code, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _cors(self):
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+
+            def _authorised(self, q):
+                tok = self.headers.get("X-Token") or (q.get("token") or [""])[0]
+                return not outer.token or tok == outer.token
+
+            def do_OPTIONS(self):
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+
+            def do_GET(self):
+                u = urlparse(self.path)
+                if u.path.rstrip("/") in ("", "/status"):
+                    self._send(200, {"ok": True, "name": "KDC Print Server", "version": VERSION,
+                                     "papers": outer.papers, "default": paper_size(outer.cfg)[0],
+                                     "token": bool(outer.token)})
+                else:
+                    self._send(404, {"ok": False, "error": "not found"})
+
+            def do_POST(self):
+                u = urlparse(self.path)
+                q = parse_qs(u.query)
+                if u.path.rstrip("/") != "/print":
+                    return self._send(404, {"ok": False, "error": "not found"})
+                if not self._authorised(q):
+                    return self._send(403, {"ok": False, "error": "wrong token"})
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0 or n > 200_000_000:
+                    return self._send(400, {"ok": False, "error": "empty or too large"})
+                data = self.rfile.read(n)
+                paper = (q.get("paper") or [""])[0].strip().upper() or paper_size(outer.cfg)[0]
+                if paper not in PAPERS and paper != "CUSTOM":
+                    return self._send(400, {"ok": False, "error": f"unknown paper {paper}"})
+                try:
+                    copies = int((q.get("copies") or ["1"])[0])
+                except ValueError:
+                    copies = 1
+                copies = max(1, min(copies, outer.cfg["printer"].getint("max_copies", 5)))
+                name = (q.get("name") or ["page"])[0][:80]
+                fd, tmp = tempfile.mkstemp(suffix=".pdf" if data[:5] == b"%PDF-" else ".img")
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(data)
+                    pages = load_pages(tmp)
+                except Exception as e:
+                    log.warning("Web print: cannot read %s from %s (%s)", name, self.client_address[0], e)
+                    return self._send(400, {"ok": False, "error": str(e)})
+                finally:
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                for img in pages:
+                    with outer.lock:
+                        outer.counter += 1
+                        no = outer.counter
+                    film = image_film(img, paper, outer.cfg, "web " + self.client_address[0])
+                    film["no_ask"] = True
+                    outer.worker.submit(film, copies, no)
+                log.info("Web print: %s from %s -> %d page(s) on %s, %d copies",
+                         name, self.client_address[0], len(pages), paper, copies)
+                self._send(200, {"ok": True, "pages": len(pages), "paper": paper, "copies": copies})
+
+        class Server(ThreadingHTTPServer):
+            # On Windows SO_REUSEADDR would let us share a port already in use
+            allow_reuse_address = sys.platform != "win32"
+            daemon_threads = True
+
+        if self.port == self.cfg["dicom"].getint("port", 104):
+            log.error("Web print: [http] port must differ from the DICOM port %d", self.port)
+            return
+        try:
+            srv = Server(("0.0.0.0", self.port), H)
+        except OSError as e:
+            log.error("Web print: cannot open port %d: %s", self.port, e)
+            return
+        log.info("Web print listening on port %d (papers %s)", self.port, ", ".join(self.papers))
+        srv.serve_forever()
 
 
 # --------------------------------------------------------------------------
@@ -848,14 +1161,14 @@ class PrintSCP:
                 del self.sessions[uid]
 
 
-def setup_logging():
+def setup_logging(filename="print_server.log"):
     log.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s  %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
     if sys.stdout is not None:  # no console when built as a windowed .exe
         sh = logging.StreamHandler(sys.stdout)
         sh.setFormatter(fmt)
         log.addHandler(sh)
-    fh = RotatingFileHandler(os.path.join(APP_DIR, "print_server.log"),
+    fh = RotatingFileHandler(os.path.join(APP_DIR, filename),
                              maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     log.addHandler(fh)
@@ -879,6 +1192,10 @@ def main():
     worker.cleanup_old()
     worker.start()
     scp = PrintSCP(cfg, worker)
+    if cfg["hotfolder"].getboolean("enabled", True):
+        HotFolder(cfg, worker).start()
+    if cfg["http"].getboolean("enabled", True):
+        WebPrint(cfg, worker).start()
 
     ae = AE(ae_title=ae_title)
     ae.require_called_aet = False  # checked in PrintSCP.on_requested

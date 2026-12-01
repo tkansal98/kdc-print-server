@@ -4,3 +4,5 @@ dist/
 *.spec
 prints/
 print_server.log*
+print_inbox/
+print_image.log*
